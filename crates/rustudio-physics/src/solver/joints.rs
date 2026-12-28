@@ -454,6 +454,8 @@ pub struct Conn {
     pub floor: [f32; 2],
     /// conn bit 1: B is not in the solve (ReactionForce/TorqueEnabled false, I.0).
     pub no_reaction: bool,
+    /// A spring's J·M⁻¹·Jᵀ this tick, which scales its implicit row's compliance.
+    pub spring_w: f32,
     /// conn: the connector's max level (4; SingleAxisSpring: its arbiter's, §5).
     pub max_level: u8,
     /// Sort key of the batch (conn): allocation order.
@@ -464,7 +466,7 @@ impl Conn {
     pub fn new(kind: Kind, key: u64) -> Self {
         let (n, mask) = kind.shape();
         let n_ldl = (mask & ((1u8 << n) - 1)).count_ones() as u8;
-        Conn { kind, n_rows: n, mask, n_ldl, kept: [Kept::default(); MAX_ROWS], floor: [0.0; 2], no_reaction: false, max_level: 4, key }
+        Conn { kind, n_rows: n, mask, n_ldl, kept: [Kept::default(); MAX_ROWS], floor: [0.0; 2], no_reaction: false, spring_w: 0.0, max_level: 4, key }
     }
 
     /// conn / again after a mode change (Studio / Studio / Studio).
@@ -877,13 +879,26 @@ impl JointList {
 
     /// What drives an actuated joint (its actuator, speeds, targets and
     /// strengths); None for a joint without one.
-    fn actuation(c: &instance::Class) -> Option<[f32; 7]> {
+    /// A CylindricalConstraint has two actuators, so both halves are compared.
+    fn actuation(c: &instance::Class) -> Option<[f32; 14]> {
+        let pair = |lin: [f32; 7], ang: [f32; 7]| {
+            let mut v = [0.0; 14];
+            v[..7].copy_from_slice(&lin);
+            v[7..].copy_from_slice(&ang);
+            v
+        };
         match *c {
             instance::Class::Hinge { actuator, ang_speed, ang_vel, motor_max_acc, motor_max_torque, servo_max_torque, target, .. } if actuator != 0 => {
-                Some([actuator as f32, ang_speed, ang_vel, motor_max_acc, motor_max_torque, servo_max_torque, target])
+                Some(pair([0.0; 7], [actuator as f32, ang_speed, ang_vel, motor_max_acc, motor_max_torque, servo_max_torque, target]))
             }
-            instance::Class::Sliding { actuator, speed, velocity, motor_max_acc, motor_max_force, servo_max_force, target, .. } if actuator != 0 => {
-                Some([actuator as f32, speed, velocity, motor_max_acc, motor_max_force, servo_max_force, target])
+            instance::Class::Sliding { actuator, speed, velocity, motor_max_acc, motor_max_force, servo_max_force, target, ang, .. } => {
+                let ang = ang.filter(|a| a.actuator != 0);
+                if actuator == 0 && ang.is_none() {
+                    return None;
+                }
+                let lin = if actuator != 0 { [actuator as f32, speed, velocity, motor_max_acc, motor_max_force, servo_max_force, target] } else { [0.0; 7] };
+                let ang = ang.map_or([0.0; 7], |a| [a.actuator as f32, a.speed, a.velocity, a.motor_max_acc, a.motor_max_torque, a.servo_max_torque, a.target]);
+                Some(pair(lin, ang))
             }
             _ => None,
         }
@@ -969,6 +984,55 @@ impl JointList {
             perm(&mut self.pose_b);
             self.conn = idx.iter().map(|&i| self.conn[i]).collect();
             self.key = idx.iter().map(|&i| self.key[i]).collect();
+        }
+        self.soften_springs(bodies);
+    }
+
+    /// Picks, for this tick, which SpringConstraints are too stiff or too damped for
+    /// the explicit force row at the rate their arbiter level gives them, and solves
+    /// those implicitly. The level is picked from the two assemblies' masses alone
+    /// (`spring_level`), so it misses a chassis turned about its centre by the springs
+    /// at its corners and light parts on a soft, strongly damped spring: the force
+    /// then grew every step and threw the car.
+    fn soften_springs(&mut self, bodies: &BodySet) {
+        let mut springs = Vec::new();
+        let mut shared: FxHashMap<u32, f32> = FxHashMap::default();
+        for j in 0..self.a.len() {
+            let Kind::Spring(s) = &self.conn_ref(j).kind else { continue };
+            let (a, b) = (self.a[j], self.b[j]);
+            let point = |i: u32, p: Vec3| if i == NONE { p } else { bodies.mat[i as usize] * p + bodies.pos[i as usize] };
+            let (pa, pb) = (point(self.pose_a[j], s.p_a), point(self.pose_b[j], s.p_b));
+            let n = (pb - pa).normalize_or_zero();
+            let w = |i: u32, p: Vec3| {
+                if i == NONE {
+                    return 0.0;
+                }
+                let i = i as usize;
+                let t = (p - bodies.com[i]).cross(n);
+                bodies.inv_mass[i] + t.dot(bodies.inv_inertia_world[i] * t)
+            };
+            let (wa, wb) = (w(a, pa), w(b, pb));
+            for i in [a, b] {
+                if i != NONE {
+                    *shared.entry(i).or_default() += 1.0;
+                }
+            }
+            springs.push((j, a, b, wa, wb));
+        }
+        for (j, a, b, wa, wb) in springs {
+            let count = |i: u32| shared.get(&i).copied().unwrap_or(0.0);
+            let load = wa * count(a) + wb * count(b);
+            let conn = self.conn_mut(j);
+            let h = conn.max_level as f32 / 240.0;
+            let Kind::Spring(s) = &mut conn.kind else { continue };
+            let gain = h * (s.d + h * s.k) * load;
+            s.implicit = s.d >= 0.0 && s.k >= 0.0 && gain > dual_rows::SPRING_EXPLICIT_GAIN;
+            // Without a MaxForce the row is bilateral and joins the exact solve; a
+            // limited one needs its bounds, which only the iterated rows have.
+            let direct = s.implicit && s.max_force >= f32::MAX;
+            conn.mask = direct as u8;
+            conn.n_ldl = direct as u8;
+            conn.spring_w = wa + wb;
         }
     }
 
@@ -1325,7 +1389,10 @@ impl JointList {
             rows.copy_from_slice(&rows_buf[..n]);
             state.push((j as u32, kind));
             let mask = if jcfg.no_block { 0 } else { conn.mask };
-            let floor = conn.kind.floor(conn.floor, cfg.dt);
+            let floor = match &conn.kind {
+                Kind::Spring(s) if s.implicit => s.floor(conn.spring_w, cfg.dt),
+                k => k.floor(conn.floor, cfg.dt),
+            };
             batch.commit(conn.kind.ctype(), conn.key, [la, lb], n as u8, mask, floor, ConnSrc::Joint(j as u32));
         }
         // Studio per group (lower, then higher index), then per sim body its own

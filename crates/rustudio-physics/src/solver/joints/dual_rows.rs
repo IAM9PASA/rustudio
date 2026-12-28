@@ -421,6 +421,26 @@ pub struct Spring {
     pub d: f32,
     pub max_len: f32,
     pub min_len: f32,
+    /// Solved as an implicit (soft) row this tick: `JointList::soften_springs`.
+    pub implicit: bool,
+}
+
+/// The explicit force of a spring is only stable while one step changes it by less
+/// than the force itself: (D·h + K·h²)·(J·M⁻¹·Jᵀ) ≤ 1, the last factor summed over
+/// the springs that share a body. Above it the spring is solved implicitly
+/// [estimate: a stability bound, not a Studio constant].
+pub const SPRING_EXPLICIT_GAIN: f32 = 1.0;
+
+/// Position-lane compliance of an implicit spring: large enough that the row does
+/// nothing there, as the explicit row does.
+const SPRING_IDLE_COMPLIANCE: f32 = 1e9;
+
+impl Spring {
+    /// Compliance floors (v, p) of the implicit row, 1 / (h·(D + h·K)), relative to
+    /// the row's own J·M⁻¹·Jᵀ as the solver's floors are.
+    pub fn floor(&self, w: f32, h: f32) -> [f32; 2] {
+        [1.0 / (h * (self.d + h * self.k) * w), SPRING_IDLE_COMPLIANCE]
+    }
 }
 
 pub fn spring(rows: &mut [DualRow], cx: &Ctx, s: &Spring) {
@@ -441,6 +461,16 @@ pub fn spring(rows: &mut [DualRow], cx: &Ctx, s: &Spring) {
     // 3. u = dL/dt at the step start; F = clamp(D·u + K·(Lc − L0), ±MaxForce)
     let u = (velpt(cx.rb.v_ref, cx.rb.w_ref, rb) - velpt(cx.ra.v_ref, cx.ra.w_ref, ra)).dot(n);
     let lc = clamp(l, s.min_len, s.max_len);
+    if s.implicit {
+        // F = D·L̇' + K·(Lc − L0 + h·L̇') with the solved L̇': the row
+        // J·Δv + λ / (h·(D + h·K)) = L̇ + K·(Lc − L0) / (D + h·K).
+        let next = (velpt(cx.rb.v, cx.rb.w, rb) - velpt(cx.ra.v, cx.ra.w, ra)).dot(n);
+        rows[0].rhs = [next + s.k * (lc - s.free_len) / (s.d + cx.h * s.k), 0.0];
+        rows[0].lo = [-s.max_force * cx.h, 0.0];
+        rows[0].hi = [s.max_force * cx.h, 0.0];
+        rows[0].lambda[1] = 0.0;
+        return;
+    }
     let f = clamp(s.d * u + s.k * (lc - s.free_len), -s.max_force, s.max_force);
     // 4. fixed impulse F·h, also the warm start; nothing in the position lane
     let fh = f * cx.h;

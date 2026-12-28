@@ -10822,6 +10822,100 @@ mod tests {
         assert_eq!(sent, want, "the chassis by its RootPriority part, the wheel by its hub");
     }
 
+    /// A 6 × 1 × 12 chassis on four 1 × 3 × 3 wheels, each on a CylindricalConstraint
+    /// (InclinationAngle 90, angular motor) and a SpringConstraint: (chassis, wheels,
+    /// cylindricals).
+    fn sprung_car(doc: &mut Document, stiffness: f32, damping: f32, max_force: f32) -> (Ref, Vec<Ref>, Vec<Ref>) {
+        let ws = doc.workspace().unwrap();
+        doc.dom.insert(ws, part("Road", Vec3::new(0.0, 8.0, 0.0), true).with_property("Size", Vector3::new(400.0, 4.0, 400.0)));
+        let chassis = doc.dom.insert(ws, part("Chassis", Vec3::new(0.0, 13.5, 0.0), false).with_property("Size", Vector3::new(6.0, 1.0, 12.0)));
+        let at = |p: Vec3| InstanceBuilder::new("Attachment").with_property("CFrame", CFrame::new(Vector3::new(p.x, p.y, p.z), CFrame::identity().orientation));
+        let (mut wheels, mut motors) = (Vec::new(), Vec::new());
+        for (x, z) in [(-4.0, -4.5), (4.0, -4.5), (-4.0, 4.5), (4.0, 4.5)] {
+            let wheel = doc.dom.insert(
+                ws,
+                part("Wheel", Vec3::new(x, 11.6, z), false)
+                    .with_property("Shape", rbx_dom_weak::types::Enum::from_u32(2))
+                    .with_property("Size", Vector3::new(1.0, 3.0, 3.0)),
+            );
+            // The slide axis (the attachment's X) points down.
+            let down = rbx_dom_weak::types::Matrix3::new(Vector3::new(0.0, 1.0, 0.0), Vector3::new(-1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+            let slide = doc.dom.insert(chassis, InstanceBuilder::new("Attachment").with_property("CFrame", CFrame::new(Vector3::new(x, -0.5, z), down)));
+            let top = doc.dom.insert(chassis, at(Vec3::new(x, 0.5, z)));
+            let hub = doc.dom.insert(wheel, at(Vec3::ZERO));
+            motors.push(
+                doc.dom.insert(
+                    chassis,
+                    InstanceBuilder::new("CylindricalConstraint")
+                        .with_property("Attachment0", slide)
+                        .with_property("Attachment1", hub)
+                        .with_property("InclinationAngle", 90.0f32)
+                        .with_property("LimitsEnabled", true)
+                        .with_property("LowerLimit", -0.2f32)
+                        .with_property("UpperLimit", 2.0f32)
+                        .with_property("AngularActuatorType", rbx_dom_weak::types::Enum::from_u32(1))
+                        .with_property("MotorMaxTorque", 50000.0f32),
+                ),
+            );
+            doc.dom.insert(
+                chassis,
+                InstanceBuilder::new("SpringConstraint")
+                    .with_property("Attachment0", top)
+                    .with_property("Attachment1", hub)
+                    .with_property("FreeLength", 2.5f32)
+                    .with_property("Stiffness", stiffness)
+                    .with_property("Damping", damping)
+                    .with_property("MaxForce", max_force),
+            );
+            wheels.push(wheel);
+        }
+        doc.mark_all();
+        (chassis, wheels, motors)
+    }
+
+    /// A car on stiff, strongly damped springs settles on them. The explicit spring
+    /// force grew every step once the chassis turned about its centre, and threw the
+    /// car hundreds of studs. 8000 / 2000 is a soft spring the arbiter leaves at
+    /// 120 Hz, 60000 / 3000 one it already runs at 240 Hz.
+    #[test]
+    fn a_car_on_stiff_springs_stays_on_the_road() {
+        for (k, d, f) in [(8000.0, 500.0, f32::INFINITY), (8000.0, 2000.0, f32::INFINITY), (60000.0, 3000.0, f32::INFINITY), (60000.0, 3000.0, 1.0e6)] {
+            let mut doc = Document::new_place();
+            let (chassis, wheels, _) = sprung_car(&mut doc, k, d, f);
+            let mut p = Physics::new(&mut doc);
+            let mut top = 0.0f32;
+            for _ in 0..180 {
+                p.sync(&mut doc);
+                p.step(&mut doc, 1.0 / 60.0);
+                top = top.max(xform_of(&doc, chassis).unwrap().pos.y);
+            }
+            let x = pos_of(&doc, chassis);
+            // Spring length: 2.5 less the chassis weight's share (Plastic, density 0.7).
+            let sag = 72.0 * 0.7 * 196.2 / 4.0 / k;
+            let length = x.y + 0.5 - pos_of(&doc, wheels[0]).y;
+            assert!(top < 14.5, "k {k} d {d} f {f}: thrown to y {top}");
+            assert!(x.x.abs() < 0.2 && x.z.abs() < 0.2, "k {k} d {d} f {f}: drifted to {x}");
+            assert!((length - (2.5 - sag)).abs() < 0.05, "k {k} d {d} f {f}: spring rests at {length} not {}", 2.5 - sag);
+        }
+    }
+
+    /// The angular motor of a CylindricalConstraint wakes a car that has settled
+    /// asleep, as a HingeConstraint's does.
+    #[test]
+    fn a_cylindrical_motor_starts_a_sleeping_car() {
+        let mut doc = Document::new_place();
+        let (chassis, _, motors) = sprung_car(&mut doc, 8000.0, 500.0, f32::INFINITY);
+        let mut p = Physics::new(&mut doc);
+        run(&mut p, &mut doc, 240);
+        let z0 = xform_of(&doc, chassis).unwrap().pos.z;
+        for m in motors {
+            doc.set_prop_live(m, ustr("AngularVelocity"), Variant::Float32(20.0));
+        }
+        run(&mut p, &mut doc, 120);
+        let z1 = xform_of(&doc, chassis).unwrap().pos.z;
+        assert!((z1 - z0).abs() > 15.0, "the car did not drive: z {z0} -> {z1}");
+    }
+
     /// Which side of a constraint keeps its own root: the mechanism is
     /// rooted at its strongest-claimed part, and the other assembly at the
     /// part holding the constraint. A 3 × 3 × 3 wheel box on a 2 × 1 × 2

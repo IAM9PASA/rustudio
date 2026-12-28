@@ -340,7 +340,7 @@ impl Inst {
                 Conn::new(Kind::Winch(d::Winch { p_a: Vec3::ZERO, p_b: Vec3::ZERO, cur_len: 0.0, act_len: f32::NAN, prev_len: 0.0, target: 0.0, max_speed: 0.0, max_force: 0.0, k: 0.0, d: 0.0, length: f32::NAN }), key(next)),
             ],
             Class::Spring { .. } => vec![
-                Conn::new(Kind::Spring(d::Spring { p_a: Vec3::ZERO, p_b: Vec3::ZERO, max_force: 0.0, free_len: 0.0, k: 0.0, d: 0.0, max_len: f32::INFINITY, min_len: 0.0 }), key(next)),
+                Conn::new(Kind::Spring(d::Spring { p_a: Vec3::ZERO, p_b: Vec3::ZERO, max_force: 0.0, free_len: 0.0, k: 0.0, d: 0.0, max_len: f32::INFINITY, min_len: 0.0, implicit: false }), key(next)),
                 sphere(next),
             ],
             Class::Torsion { .. } => vec![
