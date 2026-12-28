@@ -1839,6 +1839,10 @@ impl Game {
         let seat_root = self.seat_root_xform();
         let doc_root = rustudio_render::scene::xform_of(&self.doc, root);
         let unseated = !seated_state && seat_root.is_none();
+        if let Some(s) = self.play.as_mut() {
+            let seat = s.character.as_ref().and_then(|c| c.seat);
+            s.physics.seat_humanoid(model, seat.zip(seat_root));
+        }
         let server_anchored = matches!(self.doc.prop(root, "Anchored"), Some(Variant::Bool(true)))
             || (unseated
                 && rustudio_engine::runtime::domains::world::part::with_graph(&self.doc, |g| {

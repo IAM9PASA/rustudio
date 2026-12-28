@@ -10916,6 +10916,38 @@ mod tests {
         assert!((z1 - z0).abs() > 15.0, "the car did not drive: z {z0} -> {z1}");
     }
 
+    /// A driver its own client simulates is a body the server cannot move, put back on
+    /// the seat every frame. It must not touch the car: it pressed a parked one down to
+    /// the end of its suspension.
+    #[test]
+    fn a_remote_driver_does_not_press_the_car_down() {
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let (chassis, wheels, _) = sprung_car(&mut doc, 8000.0, 500.0, f32::INFINITY);
+        let model = doc.dom.insert(ws, InstanceBuilder::new("Model").with_name("Character"));
+        doc.dom.insert(model, InstanceBuilder::new("Humanoid"));
+        let root = doc.dom.insert(model, part("HumanoidRootPart", Vec3::new(0.0, 15.5, 0.0), false).with_property("Size", Vector3::new(2.0, 2.0, 1.0)));
+        doc.dom.insert(model, part("UpperTorso", Vec3::new(0.0, 16.5, 0.0), false).with_property("Size", Vector3::new(2.0, 1.6, 1.0)));
+        let parts: Vec<(Ref, Xform)> =
+            doc.dom.descendants_of(model).filter(|i| doc::is_a(&i.class, "BasePart")).filter_map(|i| Some((i.referent(), xform_of(&doc, i.referent())?))).collect();
+        let mut p = Physics::new(&mut doc);
+        p.skip.extend(parts.iter().map(|(r, _)| *r));
+        p.reconcile(&doc);
+        p.add_humanoid(&doc, model, root, &parts);
+        p.set_humanoid_remote_owned(model, true);
+        for _ in 0..240 {
+            p.sync(&mut doc);
+            let mut at = xform_of(&doc, chassis).unwrap();
+            at.pos += at.rot * Vec3::new(0.0, 1.4, 0.0); // 0.1 into the seat, as on a VehicleSeat
+            p.seat_humanoid(model, Some((chassis, at)));
+            p.apply_remote_humanoid_pose(model, &at, Vec3::ZERO, Vec3::ZERO);
+            p.step(&mut doc, DT);
+        }
+        let sag = 72.0 * 0.7 * 196.2 / 4.0 / 8000.0;
+        let length = pos_of(&doc, chassis).y + 0.5 - pos_of(&doc, wheels[0]).y;
+        assert!((length - (2.5 - sag)).abs() < 0.05, "spring rests at {length} not {}", 2.5 - sag);
+    }
+
     /// Which side of a constraint keeps its own root: the mechanism is
     /// rooted at its strongest-claimed part, and the other assembly at the
     /// part holding the constraint. A 3 × 3 × 3 wheel box on a 2 × 1 × 2

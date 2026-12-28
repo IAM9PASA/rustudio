@@ -3008,9 +3008,13 @@ impl Physics {
     /// to a loose part whose assembly it joins is held the same way (the
     /// player's `weld_hold`), held while that part isn't dynamic here (a car
     /// another machine simulates, moved by its states).
+    ///
+    /// A character its client simulates only notes its seat here: it follows the
+    /// client's poses, but does not collide with the car it sits on.
     pub fn seat_humanoid(&mut self, model: Ref, seat: Option<(Ref, Xform)>) {
-        let Some(hb) = self.hums.by_model.get(&model) else { return };
+        let Some(hb) = self.hums.by_model.get_mut(&model) else { return };
         if hb.remote_owned {
+            hb.seat = seat.map(|(part, _)| (part, None));
             return;
         }
         let body = hb.body;

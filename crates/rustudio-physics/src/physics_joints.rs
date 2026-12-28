@@ -211,7 +211,8 @@ impl Physics {
     /// Creates, updates or drops the joints for the joint constraints.
     pub(super) fn apply_joints(&mut self, doc: &Document) {
         let has_no_collide = self.studio.as_ref().is_some_and(|sv| !sv.contacts.no_collide.is_empty());
-        if self.joint_cons.is_empty() && self.live_joints.is_empty() && !has_no_collide {
+        let seated = self.studio.is_some() && self.hums.by_model.values().any(|hb| hb.seat.is_some());
+        if self.joint_cons.is_empty() && self.live_joints.is_empty() && !has_no_collide && !seated {
             return;
         }
         let Some(ws) = self.root_of(doc) else { return };
@@ -295,9 +296,11 @@ impl Physics {
         }
         if self.studio.is_some() {
             // A seated character and its vehicle form a single assembly in Studio
-            // and never collide with each other.
+            // and never collide with each other. A character simulated elsewhere (its
+            // client's, `remote_owned`) has no weld here: as a body that cannot be moved
+            // it would press the car down on its springs.
             for hb in self.hums.by_model.values() {
-                if let Some((seat_part, Some(_))) = hb.seat {
+                if let Some((seat_part, _)) = hb.seat {
                     if let Some(body) = self.body_of(seat_part).and_then(|sb| self.world.bodies.get(sb)) {
                         for hp in &hb.parts {
                             let a = hp.collider.into_raw_parts().0;
