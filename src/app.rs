@@ -7012,6 +7012,10 @@ impl RustudioApp {
             if !std::mem::take(&mut self.plugins_ticked_between_frames) && !play_paused {
                 Self::tick_plugins(ed, &mut self.last_plugin_tick, now);
                 ed.edit_audio_tick();
+            } else if play_paused {
+                // Their panels don't pause: one left from Edit covered the
+                // game with a × that did nothing until Stop.
+                ed.plugin_play_ui_tick(dt as f64);
             }
             Self::schedule_plugin_repaint(ed, &ctx);
         }

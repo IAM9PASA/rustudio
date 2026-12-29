@@ -975,6 +975,20 @@ impl Editor {
         self.plugin_ui_sync();
     }
 
+    /// Once a frame while Play holds the edit plugins still (`plugin_tick`
+    /// doesn't run): the panels and toolbars still follow the DataModel in
+    /// front, and its widgets get their input and their ×. No edit plugin
+    /// code runs here.
+    pub fn plugin_play_ui_tick(&mut self, dt: f64) {
+        if self.game.play.is_some() && !self.plugins.is_idle() {
+            self.plugin_ui.dt = dt as f32;
+            self.plugin_play_ui_flush();
+            self.plugin_ui_after_tick();
+        }
+        self.sync_native_plugin_widgets();
+        self.plugin_ui_sync();
+    }
+
     /// Steps Edit-mode audio loading, `PlayLocalSound`, and Properties-panel
     /// preview playback, bridging incremental DOM edits and Edit VM requests.
     pub fn edit_audio_tick(&mut self) {
