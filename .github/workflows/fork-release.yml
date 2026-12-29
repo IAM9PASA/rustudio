@@ -2,7 +2,9 @@ name: Fork release
 
 # A tag like 0.11.4-fork.1 (no leading v, so ci.yml leaves it alone) builds the
 # Windows version and publishes it as this fork's latest release, which the
-# in-app updater of the fork's builds reads.
+# in-app updater of the fork's builds reads. On GitHub: Releases > Draft a new
+# release, a new tag on the fork-release branch, "Set as a pre-release" ticked;
+# this job adds the files and unticks it.
 on:
   push:
     tags: ['[0-9]*-fork.*']
@@ -47,8 +49,11 @@ jobs:
           cd dist
           sha256sum rustudio-windows-x64.zip > SHA256SUMS
           cat SHA256SUMS
-          # Not marked as a pre-release: releases/latest, the updater's feed,
-          # would leave it out.
-          gh release create "$GITHUB_REF_NAME" rustudio-windows-x64.zip SHA256SUMS \
-            --verify-tag --latest --title "rustudio $GITHUB_REF_NAME" \
-            --notes "Unofficial fork build with fixes that are not in rustudio-org/rustudio yet."
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+              --title "rustudio $GITHUB_REF_NAME" \
+              --notes "Unofficial fork build with fixes that are not in rustudio-org/rustudio yet."
+          fi
+          gh release upload "$GITHUB_REF_NAME" rustudio-windows-x64.zip SHA256SUMS --clobber
+          # Only now is it "latest", the updater's feed: never without its files.
+          gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest
