@@ -2180,6 +2180,12 @@ impl Editor {
         }
     }
 
+    /// The Play side of the flush alone, for a frame without a plugin tick.
+    pub(super) fn plugin_play_ui_flush(&mut self) {
+        self.plugin_ui.frame += 1;
+        self.plugin_play_flush();
+    }
+
     /// The Play copies' widgets: their queued input and their panels'
     /// layout reach the server's and the client's VM (each with its own
     /// DataModel entered, on its GUI channel).
@@ -3270,6 +3276,56 @@ mod tests {
         ed.plugin_ui.frame += 1;
         ed.render_widget_previews(&ctx);
         assert!(ed.game.vf_scene.get(part).is_none(), "hiding the last preview clears vf_scene");
+    }
+
+    /// Play holds the edit plugins still, not their panels: the edit widget
+    /// leaves the screen and the × of the Play copy's closes it.
+    #[test]
+    fn a_widget_closes_while_play_pauses_the_edit_plugins() {
+        let dir = std::env::temp_dir().join(format!("rustudio-play-widget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("PlayClose.lua");
+        std::fs::write(
+            &file,
+            "plugin:CreateDockWidgetPluginGui('W', DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, true, true, 300, 200))",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = crate::app::RustudioApp::new_in(
+            &ctx, None, None, None, crate::app::Harness::test_empty(), false,
+        );
+        let ed = &mut app.ed;
+        ed.game.fixed_dt = Some(1.0 / 60.0);
+        ed.harness.plugins_started = true;
+        ed.plugins.load(crate::plugin_host::PluginSource::File(file)).unwrap();
+        for _ in 0..5 {
+            ed.plugin_tick(1.0 / 60.0);
+        }
+        let slot = |ed: &Editor, at: Where| ed.plugin_ui.slots.iter().position(|s| s.at == at && s.key.ends_with("_W"));
+        let edit = slot(ed, Where::Edit).expect("the edit widget");
+        assert!(ed.plugin_ui.slots[edit].want);
+        ed.start_run(crate::studio_ui::RunType::Run);
+        let play = |ed: &mut Editor| {
+            for _ in 0..30 {
+                ed.poll_play_start();
+                ed.play_tick(&ctx, 1.0 / 60.0);
+                ed.plugin_play_ui_tick(1.0 / 60.0);
+            }
+        };
+        play(ed);
+        assert!(ed.game.is_playing());
+        assert!(!ed.plugin_ui.slots[edit].want, "the edit widget stays over the game");
+        let copy = slot(ed, Where::Play(Side::Server)).expect("the server's copy");
+        assert!(ed.plugin_ui.slots[copy].want);
+        ed.plugin_widget_close(copy as u32);
+        play(ed);
+        assert!(!ed.plugin_ui.slots[copy].want, "the × did nothing");
+        ed.stop_play();
+        for _ in 0..5 {
+            ed.plugin_tick(1.0 / 60.0);
+        }
+        assert!(ed.plugin_ui.slots[edit].want, "the edit widget comes back after Stop");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
