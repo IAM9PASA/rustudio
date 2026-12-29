@@ -2098,7 +2098,7 @@ impl Editor {
                     crate::icons::logo(ui, 64.0);
                     ui.add_space(10.0);
 
-                    let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
+                    let ver = format!("v{}", crate::update::VERSION);
                     let title_font = egui::FontId::proportional(20.0);
                     let pill_font = egui::FontId::proportional(11.5);
                     let title_w = ui.fonts_mut(|f| {

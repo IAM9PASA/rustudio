@@ -69,6 +69,7 @@ pub mod frame_watchdog {
 }
 
 pub mod update {
+    pub const VERSION: &str = env!("CARGO_PKG_VERSION");
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Action {
         None,

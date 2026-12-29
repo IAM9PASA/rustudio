@@ -1,0 +1,54 @@
+name: Fork release
+
+# A tag like 0.11.4-fork.1 (no leading v, so ci.yml leaves it alone) builds the
+# Windows version and publishes it as this fork's latest release, which the
+# in-app updater of the fork's builds reads.
+on:
+  push:
+    tags: ['[0-9]*-fork.*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    if: github.repository != 'rustudio-org/rustudio'
+    timeout-minutes: 90
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/rust
+      - name: Build
+        env:
+          RUSTUDIO_BUILD_VERSION: ${{ github.ref_name }}
+          RUSTUDIO_BUILD_FEED: https://api.github.com/repos/${{ github.repository }}/releases/latest
+        run: cargo build --bin rustudio --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          $d = "dist/rustudio-windows-x64"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item target/release/rustudio.exe, api-dump.json, LICENSE, README.md $d
+          Copy-Item tools/windows/install.ps1, tools/windows/install.cmd, tools/windows/uninstall.cmd $d
+          Copy-Item -Recurse plugins "$d/plugins"
+          Compress-Archive -Path $d -DestinationPath dist/rustudio-windows-x64.zip
+      - name: Verify Windows installation
+        shell: pwsh
+        run: tools/windows/test-package.ps1 -Archive dist/rustudio-windows-x64.zip
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum rustudio-windows-x64.zip > SHA256SUMS
+          cat SHA256SUMS
+          # Not marked as a pre-release: releases/latest, the updater's feed,
+          # would leave it out.
+          gh release create "$GITHUB_REF_NAME" rustudio-windows-x64.zip SHA256SUMS \
+            --verify-tag --latest --title "rustudio $GITHUB_REF_NAME" \
+            --notes "Unofficial fork build with fixes that are not in rustudio-org/rustudio yet."

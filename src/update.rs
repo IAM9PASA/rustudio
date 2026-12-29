@@ -6,6 +6,9 @@
 //! folder) gets `git pull` instructions instead. Dismissing the notice hides
 //! it for 12 hours. `RUSTUDIO_NO_UPDATE_CHECK=1` turns the check off;
 //! `RUSTUDIO_UPDATE_URL` points it at another release feed (for testing).
+//! A fork's build sets `RUSTUDIO_BUILD_FEED` and `RUSTUDIO_BUILD_VERSION`
+//! when it compiles, so it is offered the fork's releases only
+//! (.github/workflows/fork-release.yml).
 
 use rustudio_engine::theme;
 use egui::{Align2, RichText};
@@ -16,7 +19,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// GitHub's latest release: never a draft or a pre-release, so a stable
 /// build is only ever offered stable releases.
-const FEED: &str = "https://api.github.com/repos/rustudio-org/rustudio/releases/latest";
+const FEED: &str = match option_env!("RUSTUDIO_BUILD_FEED") {
+    Some(feed) => feed,
+    None => "https://api.github.com/repos/rustudio-org/rustudio/releases/latest",
+};
+/// This build's version. A fork's is `0.11.4-fork.2`: a pre-release to
+/// `version_of`, so its builds order by the last number.
+pub const VERSION: &str = match option_env!("RUSTUDIO_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 /// Android early-release beta manifest hosted on web.rustudio.org.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const ANDROID_FEED: &str = "https://web.rustudio.org/android/latest.json";
@@ -183,7 +195,7 @@ impl Updater {
         }
         let mut action = Action::None;
         let mut close = false;
-        let ours = env!("CARGO_PKG_VERSION");
+        let ours = VERSION;
         let screen = ctx.content_rect();
         let touch = rustudio_core::rustudio_settings::touch_device() || cfg!(target_os = "android");
         let portrait = screen.height() > screen.width();
@@ -588,8 +600,8 @@ fn check() -> Result<Option<Release>, String> {
         let url = std::env::var("RUSTUDIO_UPDATE_URL").unwrap_or_else(|_| FEED.into());
         let feed: serde_json::Value = serde_json::from_slice(&get(&url)?).map_err(|e| format!("{url}: {e}"))?;
         let tag = feed["tag_name"].as_str().ok_or("release without tag_name")?;
-        let (Some(latest), Some(ours)) = (version_of(tag), version_of(env!("CARGO_PKG_VERSION"))) else {
-            return Err(format!("can't compare versions {tag} and {}", env!("CARGO_PKG_VERSION")));
+        let (Some(latest), Some(ours)) = (version_of(tag), version_of(VERSION)) else {
+            return Err(format!("can't compare versions {tag} and {VERSION}"));
         };
         // A feed that does list a pre-release (RUSTUDIO_UPDATE_URL) offers it
         // only to someone already on a pre-release.
@@ -917,9 +929,11 @@ mod tests {
         // offered an older alpha.
         assert!(v("v0.3.3") > v("0.3.3-alpha.1"));
         assert!(v("v0.4.0") > v("0.3.3-alpha.1"));
+        assert!(v("0.3.3-fork.10") > v("0.3.3-fork.9"));
+        assert!(v("0.4.0-fork.1") > v("0.3.3-fork.10"));
         assert!(v("v0.3.2") <= v("0.3.2"));
         // This build's own version parses, whatever its suffix.
-        assert!(version_of(env!("CARGO_PKG_VERSION")).is_some());
+        assert!(version_of(VERSION).is_some());
     }
 
     #[cfg(unix)]

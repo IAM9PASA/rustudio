@@ -1636,7 +1636,7 @@ impl Editor {
             });
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.label(
-                RichText::new(format!("rustudio {}", env!("CARGO_PKG_VERSION")))
+                RichText::new(format!("rustudio {}", crate::update::VERSION))
                     .small()
                     .color(theme::text_dim()),
             );
